@@ -64,9 +64,9 @@ func NewWorkspace(main *MainForm) *Workspace {
 	})
 	c.tree.SetYExpandable(true)
 	c.AddWidget(1, 0, c.tree)
-	setIcon("folder-16", func(img image.Image) { c.folderIcon = img })
-	setIcon("file-16", func(img image.Image) { c.fileIcon = img })
-	c.AddTimer(500, func() {
+	setIcon("folder-16", func(img image.Image) { c.folderIcon = img; c.recolorIcons() })
+	setIcon("file-16", func(img image.Image) { c.fileIcon = img; c.recolorIcons() })
+	main.ticker.AddTimer(500, func() {
 		if !c.refreshAt.IsZero() && time.Now().After(c.refreshAt) {
 			c.refreshAt = time.Time{}
 			c.refresh()
@@ -162,6 +162,25 @@ func (c *Workspace) fill(parent *ui.TreeNode, dir string, expanded map[string]bo
 	}
 }
 
+// recolorIcons gives the nodes shown the icons of the current theme
+func (c *Workspace) recolorIcons() {
+	if c.tree == nil {
+		return
+	}
+	var walk func(ns []*ui.TreeNode)
+	walk = func(ns []*ui.TreeNode) {
+		for _, n := range ns {
+			if n.HasChildren() {
+				n.SetImage(c.folderIcon)
+			} else {
+				n.SetImage(c.fileIcon)
+			}
+			walk(n.Children())
+		}
+	}
+	walk(c.tree.Nodes())
+}
+
 // expand reads a folder when it is expanded the first time
 func (c *Workspace) expand(n *ui.TreeNode) {
 	if n.ChildCount() > 0 {
@@ -197,8 +216,44 @@ func (c *Workspace) selectFile(path string) {
 		}
 		return nil
 	}
-	if n := find(c.tree.Nodes()); n != nil {
+	n := find(c.tree.Nodes())
+	if n == nil && c.dirShown(filepath.Dir(path)) && fileExists(path) {
+		// A file made after the folder was read
+		c.refresh()
+		n = find(c.tree.Nodes())
+	}
+	if n != nil {
 		c.tree.SetCurrentNode(n)
 		c.tree.ScrollToNode(n)
+	} else {
+		// Not another file marked as the one open
+		c.tree.SetCurrentNode(nil)
 	}
+}
+
+// dirShown reports whether the files of the folder are shown in the tree:
+// it is the root or an expanded folder
+func (c *Workspace) dirShown(dir string) bool {
+	if dir == c.root {
+		return true
+	}
+	var shown func(nodes []*ui.TreeNode) bool
+	shown = func(nodes []*ui.TreeNode) bool {
+		for _, n := range nodes {
+			p, _ := n.Data().(string)
+			if p == dir {
+				return n.IsExpanded()
+			}
+			if strings.HasPrefix(dir, p+string(filepath.Separator)) && n.IsExpanded() {
+				return shown(n.Children())
+			}
+		}
+		return false
+	}
+	return shown(c.tree.Nodes())
+}
+
+func fileExists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
 }

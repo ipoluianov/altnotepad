@@ -1,8 +1,8 @@
 package editor
 
 import (
-	"image"
 	"image/color"
+	"math"
 	"unicode/utf8"
 
 	"github.com/ipoluianov/nui/ui"
@@ -18,6 +18,9 @@ type DocMap struct {
 	top      int // the first line drawn
 	dragging bool
 	styles   LineStyles
+	// scale is the scale of the screen at the last paint: the map is drawn
+	// in the pixels of the screen, a line mapLineH logical pixels high
+	scale float64
 }
 
 const (
@@ -27,7 +30,7 @@ const (
 )
 
 func NewDocMap() *DocMap {
-	m := &DocMap{}
+	m := &DocMap{scale: 1}
 	m.InitWidget()
 	m.SetTypeName("DocMap")
 	m.SetXExpandable(true)
@@ -62,10 +65,14 @@ func NewDocMap() *DocMap {
 
 // SetView shows the text of the view
 func (m *DocMap) SetView(v *View) {
-	m.view = v
-	if m.Form() != nil {
-		m.Form().Update()
+	if m.view != nil && m.view.docMap == m {
+		m.view.docMap = nil
 	}
+	m.view = v
+	if v != nil {
+		v.docMap = m
+	}
+	m.Update()
 }
 
 // scrollTo scrolls the view so the line at y of the map is in its middle
@@ -78,10 +85,16 @@ func (m *DocMap) scrollTo(y int) {
 	v.ScrollToLine(max(0, line-v.visibleRows()/2))
 }
 
-// lineAt returns the line drawn at y
+// lineH and colW are the height of a line and the width of a column of the
+// map in pixels of the screen
+func (m *DocMap) lineH() int { return max(1, int(math.Round(mapLineH*m.scale))) }
+func (m *DocMap) colW() int  { return max(1, int(math.Round(mapColW*m.scale))) }
+
+// lineAt returns the line drawn at y, in logical pixels
 func (m *DocMap) lineAt(y int) int {
 	st := m.view.st
-	k := st.visibleIndexOf(m.top) + max(0, y)/mapLineH
+	py := int(math.Round(float64(max(0, y)) * m.scale))
+	k := st.visibleIndexOf(m.top) + py/m.lineH()
 	return st.lineOfVisibleIndex(k)
 }
 
@@ -91,21 +104,23 @@ func (m *DocMap) paint(cnv *ui.Canvas) {
 		return
 	}
 	img := cnv.RGBA()
-	ox, oy := cnv.TranslatedX(), cnv.TranslatedY()
-	clip := image.Rect(cnv.ClipX(), cnv.ClipY(), cnv.ClipX()+cnv.ClipW(), cnv.ClipY()+cnv.ClipH())
+	at := cnv.PixelOrigin()
+	ox, oy := at.X, at.Y
+	clip := cnv.ClipRect()
+	m.scale = cnv.Scale()
+	lineH, colW := m.lineH(), m.colW()
 	sc := v.scheme
-	w, h := m.Width(), m.Height()
+	w, h := int(math.Round(float64(m.Width())*m.scale)), int(math.Round(float64(m.Height())*m.scale))
 	fillRect(img, clip, ox, oy, w, h, sc.Background)
 	st := v.st
 	doc := v.doc
 	st.rebuildHidden(v.tabSize())
-	rows := h / mapLineH
+	rows := h / lineH
 	// The lines shown in the view
+	// (worked out here: the rows the view painted last may be of a scroll
+	// it has not painted yet, when the map is painted first)
 	first := st.topLine
-	last := first
-	if n := len(v.rows); n > 0 {
-		last = v.rows[n-1].line
-	}
+	last, _ := v.stepRows(st.topLine, st.topSub, v.visibleRows()-1)
 	// Keep the frame of the view within the map
 	fi, li := st.visibleIndexOf(first), st.visibleIndexOf(last)
 	ti := st.visibleIndexOf(m.top)
@@ -113,6 +128,10 @@ func (m *DocMap) paint(cnv *ui.Canvas) {
 	switch {
 	case total <= rows:
 		ti = 0
+	case li-fi+1 >= rows:
+		// The frame is taller than the map: its top is shown, the same at
+		// every paint
+		ti = fi
 	case fi < ti:
 		ti = fi
 	case li >= ti+rows:
@@ -123,7 +142,7 @@ func (m *DocMap) paint(cnv *ui.Canvas) {
 	tab := v.tabSize()
 	line := m.top
 	for r := 0; r < rows && line >= 0; r++ {
-		y := oy + r*mapLineH
+		y := oy + r*lineH
 		ls := doc.LineStart(line)
 		le := doc.LineEnd(line)
 		text := doc.buf.View(ls, min(le, ls+mapMaxCol*2))
@@ -148,7 +167,7 @@ func (m *DocMap) paint(cnv *ui.Canvas) {
 			cells := runeCells(c, size, col, tab)
 			if c != ' ' && c != '\t' {
 				fg := sc.Styles[style].Fore
-				fillRect(img, clip, ox+2+col*mapColW, y, max(1, cells)*mapColW, mapLineH-1, color.RGBA{fg.R, fg.G, fg.B, 190})
+				fillRect(img, clip, ox+2*colW+col*colW, y, max(1, cells)*colW, max(1, lineH-colW), color.RGBA{fg.R, fg.G, fg.B, 190})
 			}
 			col += cells
 			i += size
@@ -156,10 +175,10 @@ func (m *DocMap) paint(cnv *ui.Canvas) {
 		line = st.nextVisible(line)
 	}
 	// The frame of the view
-	fy := oy + (fi-ti)*mapLineH
-	fh := max(4, (li-fi+1)*mapLineH)
+	fy := oy + (fi-ti)*lineH
+	fh := max(2*lineH, (li-fi+1)*lineH)
 	fillRect(img, clip, ox, fy, w, fh, withA(sc.Selection, 70))
 	border := withA(sc.Foreground, 110)
-	fillRect(img, clip, ox, fy, w, 1, border)
-	fillRect(img, clip, ox, fy+fh-1, w, 1, border)
+	fillRect(img, clip, ox, fy, w, colW, border)
+	fillRect(img, clip, ox, fy+fh-colW, w, colW, border)
 }

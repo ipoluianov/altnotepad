@@ -2,9 +2,9 @@ package forms
 
 import (
 	"image"
+	"runtime"
 	"strings"
 
-	"github.com/ipoluianov/altnotepad/editor"
 	"github.com/ipoluianov/nui/ui"
 )
 
@@ -69,9 +69,28 @@ func parseShortcut(s string) Shortcut {
 
 var keyToName map[ui.Key]string
 
+// macReserved reports whether macOS takes the shortcut with Cmd in place of
+// Ctrl itself: Quit and Hide of the application menu, Spotlight, the
+// switch of the applications and of their windows. Only Control works then.
+func macReserved(s Shortcut) bool {
+	switch s.Key {
+	case ui.KeyQ, ui.KeyH:
+		return !s.Shift
+	case ui.KeySpace, ui.KeyTab, ui.KeyGrave:
+		return true
+	}
+	return false
+}
+
 func (s Shortcut) String() string {
 	if s.Key == 0 {
 		return ""
+	}
+	if runtime.GOOS == "darwin" {
+		// Cmd does what Ctrl does (see OnGlobalKeyDown): ⌘ is shown, as the
+		// menus of macOS do, except where the system takes Cmd with the key
+		cmd := s.Ctrl && !macReserved(s)
+		return ui.Shortcut{Key: s.Key, Cmd: cmd, Ctrl: s.Ctrl && !cmd, Shift: s.Shift, Alt: s.Alt}.String()
 	}
 	if keyToName == nil {
 		keyToName = make(map[ui.Key]string, len(keyNames))
@@ -114,12 +133,37 @@ func (c *Command) menuText() string {
 	return t
 }
 
+// macViewKeys are the shortcuts the editor takes on macOS in place of
+// those of the other systems (see editor.macKey)
+var macViewKeys = map[string]string{
+	"edit.redo":     "Ctrl+Shift+Z | Ctrl+Y",
+	"line.moveUp":   "Alt+Up",
+	"line.moveDown": "Alt+Down",
+}
+
+// macTyping reports whether macOS types a character with the shortcut:
+// Option with a key of a character (Option+5 is "[" in German, Option+L
+// "@"), so it is not a shortcut there
+func macTyping(sc Shortcut) bool {
+	if runtime.GOOS != "darwin" || !sc.Alt || sc.Ctrl {
+		return false
+	}
+	k := sc.Key
+	return (k >= ui.KeyA && k <= ui.KeyZ) || (k >= ui.Key0 && k <= ui.Key9) ||
+		k == ui.KeyMinus || k == ui.KeyEqual || k == ui.KeyLeftBracket || k == ui.KeyRightBracket ||
+		k == ui.KeySemicolon || k == ui.KeyComma || k == ui.KeyDot || k == ui.KeySlash ||
+		k == ui.KeyBackslash || k == ui.KeyGrave || k == ui.KeySpace
+}
+
 // cmd registers a command; keys are like "Ctrl+S", several separated by " | "
 func (c *MainForm) cmd(id string, text func() string, keys string, run func()) *Command {
 	cmd := &Command{ID: id, Text: text, Run: run}
 	if keys != "" {
 		for _, k := range strings.Split(keys, " | ") {
 			sc := parseShortcut(k)
+			if macTyping(sc) {
+				continue // the command stays in the menu, without the keys
+			}
 			cmd.Keys = append(cmd.Keys, sc)
 			c.shortcuts[sc] = cmd
 		}
@@ -132,6 +176,9 @@ func (c *MainForm) cmd(id string, text func() string, keys string, run func()) *
 func (c *MainForm) viewCmd(id string, text func() string, keys string, run func()) *Command {
 	cmd := c.cmd(id, text, "", run)
 	cmd.ViewKey = true
+	if mk, ok := macViewKeys[id]; ok && runtime.GOOS == "darwin" {
+		keys = mk
+	}
 	for _, k := range strings.Split(keys, " | ") {
 		if k != "" {
 			cmd.Keys = append(cmd.Keys, parseShortcut(k))
@@ -206,7 +253,6 @@ func (c *MainForm) updateChecks() {
 
 // OnGlobalKeyDown runs the command of a shortcut; other keys go on to the focused widget
 func (c *MainForm) OnGlobalKeyDown(key ui.Key, mods ui.KeyModifiers) bool {
-	editor.TrackModifiers(key, mods, true)
 	sc := Shortcut{Key: key, Ctrl: mods.Ctrl || mods.Cmd, Shift: mods.Shift, Alt: mods.Alt}
 	if key == ui.KeyEsc && !sc.Ctrl && !sc.Alt && !sc.Shift {
 		if c.find.IsVisible() && c.find.hasFocus() {

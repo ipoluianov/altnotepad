@@ -53,6 +53,7 @@ func main() {
 	form.OnClose = mainForm.RequestExit
 	form.SetOnGlobalKeyDown(mainForm.OnGlobalKeyDown)
 	form.SetOnLanguageChanged(mainForm.ApplyLanguage)
+	form.SetOnActivated(mainForm.WindowActivated)
 	form.SetOnFilesDropped(func(files []string, x, y int) { mainForm.OpenFiles(files) })
 
 	mainForm.RestoreSession()

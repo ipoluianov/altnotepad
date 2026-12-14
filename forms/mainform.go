@@ -36,6 +36,8 @@ type MainForm struct {
 	commands   map[string]*Command
 	shortcuts  map[Shortcut]*Command
 	menuChecks []menuCheck
+	// ticker holds the timers of the work in the background (see ticker)
+	ticker *ui.Panel
 
 	untitled int
 	// closed are the files closed last, for Restore Recent Closed File
@@ -64,6 +66,11 @@ func NewMainForm() *MainForm {
 	c.SetCellPadding(0)
 	c.commands = make(map[string]*Command)
 	c.shortcuts = make(map[Shortcut]*Command)
+	// nui repaints the widget of a timer after each run: the timers that
+	// only look for work (the files changed, the backups) are of this
+	// hidden one, and what they change asks for its own repaint
+	c.ticker = ui.NewPanel()
+	c.ticker.SetVisible(false)
 
 	c.panes[0] = newPane(&c, 0)
 	c.panes[1] = newPane(&c, 1)
@@ -130,10 +137,11 @@ func NewMainForm() *MainForm {
 	c.AddWidget(1, 0, c.vertSplit)
 	c.AddWidget(2, 0, c.find)
 	c.AddWidget(3, 0, c.status)
+	c.AddWidget(4, 0, c.ticker)
 
-	c.AddTimer(1000, c.checkFiles)
-	c.AddTimer(500, c.backupTimer)
-	c.AddTimer(300, c.refreshTitle)
+	c.ticker.AddTimer(1000, c.checkFiles)
+	c.ticker.AddTimer(500, c.backupTimer)
+	c.ticker.AddTimer(300, c.refreshTitle)
 
 	themeListeners = append(themeListeners, c.applySettingsToViews)
 	return &c
@@ -528,6 +536,14 @@ func (c *MainForm) toggleFullScreen() {
 func (c *MainForm) Activate() {
 	c.setActivePane(c.active)
 	c.focusEditor()
+}
+
+// WindowActivated is called when the window becomes active again
+func (c *MainForm) WindowActivated() {
+	for _, p := range c.panes {
+		p.view.WindowActivated()
+	}
+	c.results.view.WindowActivated()
 }
 
 // ApplyLanguage updates the texts that do not follow the language by themselves

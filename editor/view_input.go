@@ -1,6 +1,7 @@
 package editor
 
 import (
+	"runtime"
 	"time"
 
 	"github.com/ipoluianov/nui/ui"
@@ -36,9 +37,11 @@ const (
 
 // keyDown handles the keys of the editor; the other keys go on to the form
 func (v *View) keyDown(key ui.Key, mods ui.KeyModifiers) bool {
-	TrackModifiers(key, mods, true)
 	if v.completionKey(key, mods) {
 		return true
+	}
+	if runtime.GOOS == "darwin" {
+		key, mods = macKey(key, mods)
 	}
 	cmd := keyCommand(key, mods)
 	if cmd == "" {
@@ -57,6 +60,38 @@ func (v *View) keyDown(key ui.Key, mods ui.KeyModifiers) bool {
 }
 
 // keyCommand returns the editor command of a key, "" if none
+// macKey gives the keys of the text editing of macOS the meaning they have
+// there, as the keys of the other systems keyCommand knows: Cmd+Left and
+// Cmd+Right go to the start and the end of the line, Cmd+Up and Cmd+Down to
+// those of the text, Option+Left and Option+Right by words, Option+Up and
+// Option+Down move the lines, Cmd+Backspace and Option+Backspace delete to
+// the start of the line and of the word. Shift selects with them.
+func macKey(key ui.Key, m ui.KeyModifiers) (ui.Key, ui.KeyModifiers) {
+	cmd := m.Cmd && !m.Ctrl && !m.Alt
+	opt := m.Alt && !m.Cmd && !m.Ctrl
+	plain := ui.KeyModifiers{Shift: m.Shift}
+	ctrl := ui.KeyModifiers{Shift: m.Shift, Ctrl: true}
+	switch {
+	case cmd && key == ui.KeyArrowLeft:
+		return ui.KeyHome, plain
+	case cmd && key == ui.KeyArrowRight:
+		return ui.KeyEnd, plain
+	case cmd && key == ui.KeyArrowUp:
+		return ui.KeyHome, ctrl
+	case cmd && key == ui.KeyArrowDown:
+		return ui.KeyEnd, ctrl
+	case cmd && !m.Shift && (key == ui.KeyBackspace || key == ui.KeyDelete):
+		return key, ui.KeyModifiers{Ctrl: true, Shift: true}
+	case opt && (key == ui.KeyArrowLeft || key == ui.KeyArrowRight):
+		return key, ctrl
+	case opt && !m.Shift && (key == ui.KeyArrowUp || key == ui.KeyArrowDown):
+		return key, ui.KeyModifiers{Ctrl: true, Shift: true}
+	case opt && !m.Shift && (key == ui.KeyBackspace || key == ui.KeyDelete):
+		return key, ui.KeyModifiers{Ctrl: true}
+	}
+	return key, m
+}
+
 func keyCommand(key ui.Key, m ui.KeyModifiers) string {
 	shift, ctrl, alt := m.Shift, m.Ctrl || m.Cmd, m.Alt
 	plain := !ctrl && !alt
@@ -197,8 +232,12 @@ func keyCommand(key ui.Key, m ui.KeyModifiers) string {
 
 // charTyped inserts a typed character
 func (v *View) charTyped(r rune, mods ui.KeyModifiers) bool {
-	// Ctrl and Alt make shortcuts; both together are AltGr on Windows
-	if (mods.Ctrl && !mods.Alt) || (mods.Alt && !mods.Ctrl) || mods.Cmd {
+	// Ctrl and Alt make shortcuts; both together are AltGr on Windows. On
+	// macOS Option types characters (@ and the brackets of many layouts,
+	// the letters of Polish): the system sends no character for a key a
+	// shortcut took
+	optionTypes := runtime.GOOS == "darwin" && mods.Alt && !mods.Ctrl
+	if (mods.Ctrl && !mods.Alt) || (mods.Alt && !mods.Ctrl && !optionTypes) || mods.Cmd {
 		return false
 	}
 	if r < 32 || r == 127 {
@@ -285,9 +324,9 @@ func decodeLastRune(b []byte) (rune, int) {
 // 3 - folds, 4 - vertical scroll bar, 5 - horizontal scroll bar
 func (v *View) region(x, y int) int {
 	switch {
-	case x >= v.Width()-v.scrollW:
+	case x >= v.pixelWidth()-v.scrollW:
 		return 4
-	case v.showHBar && y >= v.Height()-v.scrollW && x >= v.gutterW:
+	case v.showHBar && y >= v.pixelHeight()-v.scrollW && x >= v.gutterW:
 		return 5
 	case x < v.lineNumW:
 		return 1
@@ -323,7 +362,7 @@ func (v *View) mouseDown(button ui.MouseButton, x, y int, mods ui.KeyModifiers) 
 		}
 		if v.OnContextMenu != nil {
 			wx, wy := v.RectClientAreaOnWindow()
-			v.OnContextMenu(wx+x, wy+y)
+			v.OnContextMenu(wx+v.logical(x), wy+v.logical(y))
 		}
 		return true
 	}
@@ -361,7 +400,7 @@ func (v *View) mouseDown(button ui.MouseButton, x, y int, mods ui.KeyModifiers) 
 
 	pos, vs, line, col := v.hitTest(x, y)
 	st := v.st
-	v.mouse.selecting = true
+	v.startDragScroll()
 	v.mouse.rect = false
 	v.mouse.lineSel = reg == 1
 	switch {
@@ -394,7 +433,7 @@ func (v *View) mouseDown(button ui.MouseButton, x, y int, mods ui.KeyModifiers) 
 		st.sels.Rect = true
 		st.sels.RectCaretLine, st.sels.RectCaretCol = line, col
 		v.rebuildRect()
-	case mods.Ctrl && !mods.Shift && v.opts.MultiEdit:
+	case (mods.Ctrl || mods.Cmd) && !mods.Shift && v.opts.MultiEdit:
 		// Another caret
 		v.mouse.mode = selDragChar
 		if st.sels.Rect {
@@ -452,14 +491,14 @@ func (v *View) mouseDblClick(button ui.MouseButton, x, y int, mods ui.KeyModifie
 	}
 	a, b := v.wordAt(pos)
 	st := v.st
-	if mods.Ctrl && v.opts.MultiEdit {
+	if (mods.Ctrl || mods.Cmd) && v.opts.MultiEdit {
 		st.sels.List = append(st.sels.List, Sel{Anchor: a, Caret: b, WantCol: -1})
 		st.sels.Main = len(st.sels.List) - 1
 		st.sels.normalize()
 	} else {
 		st.sels.setSingle(Sel{Anchor: a, Caret: b, WantCol: -1})
 	}
-	v.mouse.selecting = true
+	v.startDragScroll()
 	v.mouse.mode = selDragWord
 	v.mouse.anchorA, v.mouse.anchorB = a, b
 	v.selectionChanged()
@@ -604,6 +643,7 @@ func (v *View) mouseUp(button ui.MouseButton, x, y int, mods ui.KeyModifiers) bo
 // autoScroll scrolls while a selection is dragged beyond the text
 func (v *View) autoScroll() {
 	if !v.mouse.selecting {
+		v.scrollTimer.Stop()
 		return
 	}
 	x, y := v.mouse.x, v.mouse.y
@@ -639,8 +679,8 @@ func (v *View) mouseWheel(dx, dy int) bool {
 		return true
 	}
 	if v.Form() != nil {
-		mods := v.formMods()
-		if mods.Ctrl {
+		mods := v.wheelMods
+		if mods.Ctrl || mods.Cmd {
 			if dy > 0 {
 				v.SetZoom(v.opts.Zoom + 1)
 			} else if dy < 0 {
@@ -664,29 +704,6 @@ func (v *View) mouseWheel(dx, dy int) bool {
 		v.dragTo(v.mouse.x, v.mouse.y)
 	}
 	return true
-}
-
-// formMods returns the modifier keys held now
-func (v *View) formMods() ui.KeyModifiers {
-	return currentMods
-}
-
-// currentMods are the modifier keys held now, for the mouse wheel
-var currentMods ui.KeyModifiers
-
-// TrackModifiers follows the modifier keys held, as the wheel events do not
-// carry them; the application calls it from its key handlers too
-func TrackModifiers(key ui.Key, mods ui.KeyModifiers, down bool) {
-	currentMods = mods
-	// The state of a key event is from before it
-	switch key {
-	case ui.KeyCtrl:
-		currentMods.Ctrl = down
-	case ui.KeyShift:
-		currentMods.Shift = down
-	case ui.KeyAlt:
-		currentMods.Alt = down
-	}
 }
 
 // ---- Scroll bars ----

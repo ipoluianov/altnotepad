@@ -94,15 +94,16 @@ func NewFindPanel(main *MainForm) *FindPanel {
 	grid.SetPanelPadding(0)
 	c.cmbFind = ui.NewEditableComboBox()
 	c.cmbFind.SetItems(h.FindTexts)
-	c.cmbFind.SetOnAccept(func(string) { c.defaultAction() })
-	c.cmbFind.SetOnTextChanged(c.incremental)
-	c.cmbFind.TextBox().SetOnTextBoxKeyDown(func() {
-		ev := ui.CurrentEvent().Parameter.(*ui.EventTextboxKeyDown)
-		if ev.Key == ui.KeyEnter && ev.Mods.Shift {
+	c.cmbFind.SetOnAccept(func(string) {
+		// Shift+Enter finds the previous (the box takes Enter with any
+		// modifiers, its key signal comes too late)
+		if f := c.Form(); f != nil && f.KeyModifiers().Shift && (c.mode == findModeFind || c.mode == findModeReplace) {
 			c.findNext(true)
-			ev.Processed = true
+			return
 		}
+		c.defaultAction()
 	})
+	c.cmbFind.SetOnTextChanged(c.incremental)
 	lblFind := c.label(func() string { return T().FindWhat })
 	grid.AddWidget(0, 0, lblFind)
 	grid.AddWidget(0, 1, c.cmbFind)

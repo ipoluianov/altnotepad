@@ -91,9 +91,7 @@ func NewTabBar() *TabBar {
 }
 
 func (c *TabBar) update() {
-	if c.Form() != nil {
-		c.Form().Update()
-	}
+	c.Update()
 }
 
 // SetItems sets the tabs and the active one

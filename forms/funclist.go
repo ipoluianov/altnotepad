@@ -58,7 +58,7 @@ func NewFuncListPanel(main *MainForm) *FuncListPanel {
 	})
 	c.AddWidget(2, 0, c.tree)
 	// Follows the edits a second after the typing stops
-	c.AddTimer(500, func() {
+	main.ticker.AddTimer(500, func() {
 		if c.IsVisible() && c.doc != nil && c.doc.Version() != c.version && time.Since(c.main.view().LastEdit()) > time.Second {
 			c.refresh()
 		}

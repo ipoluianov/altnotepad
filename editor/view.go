@@ -2,6 +2,8 @@ package editor
 
 import (
 	"bytes"
+	"math"
+	"runtime"
 	"strconv"
 	"time"
 
@@ -64,8 +66,13 @@ type View struct {
 	opts   Options
 	font   *Font
 	scheme *Scheme
+	// scale is how many pixels of the screen a logical pixel takes (2 on a
+	// Retina screen): the view lays out and paints in the pixels of the
+	// screen, with the font at its size times the scale, so the text is
+	// sharp. The mouse coordinates are converted to them on input.
+	scale float64
 
-	// Layout, in pixels
+	// Layout, in pixels of the screen
 	lineNumW  int
 	markerW   int
 	foldW     int
@@ -80,11 +87,18 @@ type View struct {
 	focused   bool
 	readOnlyV bool
 
-	caretOn     bool
-	caretTime   time.Time
-	blinkPassed time.Duration
+	caretOn bool
+	// blinkTimer blinks the caret while the view has the focus, scrollTimer
+	// scrolls while a selection is dragged out of the text: they run only
+	// then, as each run repaints the view
+	blinkTimer  *ui.Timer
+	scrollTimer *ui.Timer
 
 	mouse mouseState
+	// wheelMods are the modifier keys of the wheel turn being handled
+	wheelMods ui.KeyModifiers
+	// docMap is the document map that shows the view, repainted with it
+	docMap *DocMap
 
 	// Wrapped rows of the lines, for the current width
 	wrapCache   map[int]wrapInfo
@@ -145,9 +159,12 @@ func NewView() *View {
 	v.SetMouseCursor(ui.MouseCursorIBeam)
 	v.opts = DefaultOptions()
 	v.scheme = Schemes[0]
-	v.font = NewFont(v.opts.FontSize, "")
+	v.scale = 1
+	v.font = v.newFont()
+	v.blinkTimer = v.NewTimer(time.Duration(v.opts.CaretBlink)*time.Millisecond, v.blink)
+	v.scrollTimer = v.NewTimer(30*time.Millisecond, v.autoScroll)
 	v.wrapCache = make(map[int]wrapInfo)
-	v.scrollW = 12
+	v.scrollW = v.px(scrollBarSize)
 
 	doc := NewDocument()
 	v.SetState(NewViewState(doc))
@@ -155,14 +172,24 @@ func NewView() *View {
 	v.SetOnPaint(v.paint)
 	v.SetOnKeyDown(v.keyDown)
 	v.SetOnChar(v.charTyped)
-	v.SetOnKeyUp(func(key ui.Key, mods ui.KeyModifiers) bool {
-		TrackModifiers(key, mods, false)
-		return false
+	v.SetOnMouseDown(func(button ui.MouseButton, x, y int, mods ui.KeyModifiers) bool {
+		// Control+click is the right click of macOS
+		if runtime.GOOS == "darwin" && button == ui.MouseButtonLeft && mods.Ctrl && !mods.Cmd {
+			button, mods.Ctrl = ui.MouseButtonRight, false
+		}
+		return v.mouseDown(button, v.px(x), v.px(y), mods)
 	})
-	v.SetOnMouseDown(v.mouseDown)
-	v.SetOnMouseUp(v.mouseUp)
-	v.SetOnMouseMove(v.mouseMove)
-	v.SetOnMouseDblClick(v.mouseDblClick)
+	v.SetOnMouseUp(func(button ui.MouseButton, x, y int, mods ui.KeyModifiers) bool {
+		return v.mouseUp(button, v.px(x), v.px(y), mods)
+	})
+	v.SetOnMouseMove(func(x, y int, mods ui.KeyModifiers) bool {
+		return v.mouseMove(v.px(x), v.px(y), mods)
+	})
+	v.SetOnMouseDblClick(func(button ui.MouseButton, x, y int, mods ui.KeyModifiers) bool {
+		return v.mouseDblClick(button, v.px(x), v.px(y), mods)
+	})
+	// The modifiers of the wheel come with its signal, before the handler
+	v.OnWheel.Connect(func(e *ui.WheelEvent) { v.wheelMods = e.Mods })
 	v.SetOnMouseWheel(v.mouseWheel)
 	v.SetOnMouseLeave(func() { v.mouse.overBar = 0; v.update() })
 	v.SetOnFocused(func() {
@@ -174,15 +201,64 @@ func NewView() *View {
 	})
 	v.SetOnFocusLost(func() {
 		v.focused = false
+		v.blinkTimer.Stop()
 		v.update()
 	})
-	v.AddTimer(30, v.timer)
 	return v
 }
 
+// scrollBarSize is the width of the scroll bars in logical pixels
+const scrollBarSize = 12
+
+// px converts logical pixels to the pixels of the screen
+func (v *View) px(n int) int {
+	if v.scale == 1 {
+		return n
+	}
+	return int(math.Round(float64(n) * v.scale))
+}
+
+// logical converts pixels of the screen to logical pixels
+func (v *View) logical(n int) int {
+	if v.scale == 1 {
+		return n
+	}
+	return int(math.Round(float64(n) / v.scale))
+}
+
+// pixelWidth and pixelHeight are the size of the view in pixels of the screen
+func (v *View) pixelWidth() int  { return v.px(v.Width()) }
+func (v *View) pixelHeight() int { return v.px(v.Height()) }
+
+// newFont makes the font of the options at the scale
+func (v *View) newFont() *Font {
+	return NewFont((v.opts.FontSize+float64(v.opts.Zoom))*v.scale, v.opts.FontFile)
+}
+
+// setScale lays the view out again for a screen of another scale
+func (v *View) setScale(s float64) {
+	if s <= 0 || s == v.scale {
+		return
+	}
+	old := v.scale
+	v.scale = s
+	v.font = v.newFont()
+	v.scrollW = v.px(scrollBarSize)
+	v.wrapCache = make(map[int]wrapInfo)
+	v.maxLineW = 0
+	if v.st != nil {
+		v.st.scrollX = int(math.Round(float64(v.st.scrollX) * s / old))
+		v.st.hiddenDirty = true
+		v.layout()
+		v.clampScroll()
+	}
+}
+
+// update repaints the view, and the document map showing it
 func (v *View) update() {
-	if v.Form() != nil {
-		v.Form().Update()
+	v.Update()
+	if v.docMap != nil && v.docMap.view == v {
+		v.docMap.Update()
 	}
 }
 
@@ -224,12 +300,15 @@ func (v *View) SetOptions(o Options) {
 	fontChanged := o.FontSize != v.opts.FontSize || o.FontFile != v.opts.FontFile || o.Zoom != v.opts.Zoom
 	v.opts = o
 	if fontChanged || v.font == nil {
-		v.font = NewFont(o.FontSize+float64(o.Zoom), o.FontFile)
+		v.font = v.newFont()
 	}
 	v.wrapCache = make(map[int]wrapInfo)
 	v.st.hiddenDirty = true
 	v.layout()
 	v.clampScroll()
+	if v.focused {
+		v.resetBlink() // the blinking may have changed
+	}
 	v.update()
 }
 
@@ -290,17 +369,17 @@ func (v *View) layout() {
 	}
 	v.markerW = 0
 	if v.opts.Bookmarks {
-		v.markerW = max(14, v.font.LineHeight-4)
+		v.markerW = max(v.px(14), v.font.LineHeight-v.px(4))
 	}
 	v.foldW = 0
 	if v.opts.FoldMargin && !v.st.noFold() {
-		v.foldW = max(12, v.font.LineHeight*2/3)
+		v.foldW = max(v.px(12), v.font.LineHeight*2/3)
 	}
 	v.gutterW = v.lineNumW + v.markerW + v.foldW
-	v.textLeft = v.gutterW + max(3, cw/2)
-	v.textW = max(1, v.Width()-v.textLeft-v.scrollW)
+	v.textLeft = v.gutterW + max(v.px(3), cw/2)
+	v.textW = max(1, v.pixelWidth()-v.textLeft-v.scrollW)
 	v.showHBar = !v.wrapping()
-	v.textH = v.Height()
+	v.textH = v.pixelHeight()
 	if v.showHBar {
 		v.textH -= v.scrollW
 	}
@@ -646,24 +725,43 @@ func (v *View) selectionChanged() {
 	v.update()
 }
 
+// resetBlink shows the caret and starts its blinking anew
 func (v *View) resetBlink() {
 	v.caretOn = true
-	v.caretTime = time.Now()
+	if v.focused && v.opts.CaretBlink > 0 {
+		v.blinkTimer.SetInterval(time.Duration(v.opts.CaretBlink) * time.Millisecond)
+		v.blinkTimer.Start()
+	} else {
+		v.blinkTimer.Stop()
+	}
 	v.update()
 }
 
-func (v *View) timer() {
-	if v.focused && v.opts.CaretBlink > 0 {
-		if time.Since(v.caretTime) > time.Duration(v.opts.CaretBlink)*time.Millisecond {
-			v.caretOn = !v.caretOn
-			v.caretTime = time.Now()
-			v.update()
-		}
-	} else if !v.caretOn {
+// blink shows or hides the caret; in a window not active it stays shown
+// and still, until WindowActivated
+func (v *View) blink() {
+	if !v.focused || v.opts.CaretBlink <= 0 || (v.Form() != nil && !v.Form().IsActive()) {
 		v.caretOn = true
-		v.update()
+		v.blinkTimer.Stop()
+	} else {
+		v.caretOn = !v.caretOn
 	}
-	v.autoScroll()
+	v.update()
+}
+
+// WindowActivated starts the blinking of the caret again when the window
+// becomes active
+func (v *View) WindowActivated() {
+	if v.focused {
+		v.resetBlink()
+	}
+}
+
+// startDragScroll follows a selection dragged with the mouse, scrolling
+// when it goes out of the text
+func (v *View) startDragScroll() {
+	v.mouse.selecting = true
+	v.scrollTimer.Start()
 }
 
 // ---- Public API ----

@@ -2,6 +2,7 @@ package editor
 
 import (
 	"fmt"
+	"strings"
 	"unicode"
 	"unicode/utf8"
 
@@ -227,6 +228,21 @@ const (
 )
 
 func charClass(r rune, extraWordChars string) int {
+	if r < utf8.RuneSelf {
+		// The most of the text: no tables of Unicode
+		switch {
+		case r == '\n':
+			return ccLineEnd
+		case r == ' ' || r == '\t':
+			return ccSpace
+		case r == '_' || ('a' <= r && r <= 'z') || ('A' <= r && r <= 'Z') || ('0' <= r && r <= '9'):
+			return ccWord
+		}
+		if extraWordChars != "" && strings.IndexByte(extraWordChars, byte(r)) >= 0 {
+			return ccWord
+		}
+		return ccPunct
+	}
 	switch {
 	case r == '\n':
 		return ccLineEnd

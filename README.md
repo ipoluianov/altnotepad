@@ -19,7 +19,16 @@ and macOS. Part of the [altbins](https://altbins.pro/) utilities, built on
 - Bookmarks, change history, document map, function list, folder as workspace
 - Line operations, case conversion, comments, blank operations, column editor
 - Macros, word completion, file monitoring (tail -f), hashes, Base64, JSON format
-- Color schemes, dark and light themes, English and Russian
+- Color schemes, dark and light themes; English, Russian, German, French,
+  Spanish, Italian, Portuguese, Polish, Serbian, Chinese, Japanese and Korean
+- Sharp text on HiDPI (Retina) screens
+
+On macOS Cmd does what Ctrl does elsewhere, and the editing keys are those
+of macOS: Cmd+Left/Right and Cmd+Up/Down go to the ends of the line and of
+the text, Option+Left/Right move by words, Option+Up/Down move the lines.
+Option with a letter or a digit types a character, so the Alt+key shortcuts
+of the other systems are in the menus only. Control+click opens the context
+menu.
 
 ## Build
 

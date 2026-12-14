@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/ipoluianov/altnotepad/config"
@@ -229,8 +230,14 @@ func (c *MainForm) addRecent(path string) {
 	})
 }
 
-// fileFilters are the filters of the file dialogs
+// fileFilters are the filters of the file dialogs. None on macOS: its
+// dialogs have no list of filters, nui allows the extensions of all of them
+// at once there, and "All files" is not an extension - only the text files
+// could be opened and saved
 func fileFilters() []ui.FileDialogFilter {
+	if runtime.GOOS == "darwin" {
+		return nil
+	}
 	return []ui.FileDialogFilter{
 		{DisplayName: T().AllFiles, Patterns: []string{"*"}},
 		{DisplayName: T().TextFiles, Patterns: []string{"*.txt", "*.log", "*.md", "*.ini", "*.cfg", "*.conf"}},

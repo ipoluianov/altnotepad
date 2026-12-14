@@ -42,14 +42,15 @@ type paintCtx struct {
 
 func (v *View) paint(cnv *ui.Canvas) {
 	st := v.st
+	v.setScale(cnv.Scale())
 	v.layout()
 	st.rebuildHidden(v.tabSize())
 	v.clampScroll()
 
 	sc := v.scheme
-	pc := &paintCtx{img: cnv.RGBA(), ox: cnv.TranslatedX(), oy: cnv.TranslatedY()}
-	pc.clip = image.Rect(cnv.ClipX(), cnv.ClipY(), cnv.ClipX()+cnv.ClipW(), cnv.ClipY()+cnv.ClipH())
-	W, H := v.Width(), v.Height()
+	at := cnv.PixelOrigin()
+	pc := &paintCtx{img: cnv.RGBA(), ox: at.X, oy: at.Y, clip: cnv.ClipRect()}
+	W, H := v.pixelWidth(), v.pixelHeight()
 	fillRect(pc.img, pc.clip, pc.ox, pc.oy, W, H, sc.Background)
 	if v.gutterW > 0 {
 		fillRect(pc.img, pc.clip, pc.ox, pc.oy, v.gutterW, H, sc.GutterBack)
@@ -188,6 +189,10 @@ func (v *View) paintRow(pc *paintCtx, r rowInfo) {
 	endCol := col
 	if (len(cells) > 0 && cells[len(cells)-1].off+cells[len(cells)-1].size < re) || se < re {
 		endCol = -1 // cut at the right edge
+		if !long && !v.wrapping() {
+			// The scroll range reaches the end of the line beyond the edge
+			v.noteLineWidth(colOfOffset(text, lineLen, tab) * cw)
+		}
 	} else if !long {
 		v.noteLineWidth(xOfCol(endCol) - xBase + (rowStartCol * cw))
 	}
@@ -342,7 +347,7 @@ func (v *View) paintRow(pc *paintCtx, r rowInfo) {
 		switch {
 		case c.r == ' ':
 			if v.opts.ShowSpaces {
-				d := max(2, cw/5)
+				d := max(v.px(2), cw/5)
 				fillRect(pc.img, pc.textClip, x+(cw-d)/2, y+(lh-d)/2, d, d, sc.Whitespace)
 			}
 		case c.r == '\t':
@@ -406,9 +411,9 @@ func (v *View) paintRow(pc *paintCtx, r rowInfo) {
 			}
 			x := xOfCol(colAtOff(s.Caret-lineStart) + s.CaretVS)
 			if v.overtype {
-				fillRect(pc.img, pc.textClip, x, y+lh-2, cw, 2, sc.Caret)
+				fillRect(pc.img, pc.textClip, x, y+lh-v.px(2), cw, v.px(2), sc.Caret)
 			} else {
-				fillRect(pc.img, pc.textClip, x, y, max(1, v.opts.CaretWidth), lh, sc.Caret)
+				fillRect(pc.img, pc.textClip, x, y, max(1, v.px(v.opts.CaretWidth)), lh, sc.Caret)
 			}
 		}
 	}
@@ -507,9 +512,9 @@ func (v *View) paintGutter(pc *paintCtx, line, y int) {
 	if v.opts.ChangeHistory {
 		switch {
 		case v.doc.Changed.Has(line):
-			fillRect(pc.img, gclip, x-3, y, 3, lh, sc.ChangedLine)
+			fillRect(pc.img, gclip, x-v.px(3), y, v.px(3), lh, sc.ChangedLine)
 		case v.doc.Saved.Has(line):
-			fillRect(pc.img, gclip, x-3, y, 3, lh, sc.SavedLine)
+			fillRect(pc.img, gclip, x-v.px(3), y, v.px(3), lh, sc.SavedLine)
 		}
 	}
 	if v.markerW > 0 {
@@ -617,7 +622,7 @@ func (v *View) vScrollGeometry() (thumbY, thumbH, pos, maxPos int) {
 	if maxPos == 0 {
 		return 0, track, pos, 0
 	}
-	thumbH = max(20, track*rows/max(rows, total+rows))
+	thumbH = min(track, max(v.px(20), track*rows/max(rows, total+rows)))
 	thumbY = (track - thumbH) * min(pos, maxPos) / maxPos
 	return thumbY, thumbH, pos, maxPos
 }
@@ -629,39 +634,39 @@ func (v *View) hScrollGeometry() (thumbX, thumbW, content int) {
 	if content <= v.textW {
 		return 0, track, content
 	}
-	thumbW = max(20, track*v.textW/content)
+	thumbW = min(track, max(v.px(20), track*v.textW/content))
 	thumbX = (track - thumbW) * v.st.scrollX / max(1, content-v.textW)
 	return thumbX, thumbW, content
 }
 
 func (v *View) paintScrollBars(pc *paintCtx) {
 	sc := v.scheme
-	W := v.Width()
+	W := v.pixelWidth()
 	bg := ui.MixColors(sc.Background, sc.Foreground, 0.05)
 	thumb := ui.MixColors(sc.Background, sc.Foreground, 0.3)
 	thumbHover := ui.MixColors(sc.Background, sc.Foreground, 0.45)
 	// Vertical
 	x := pc.ox + W - v.scrollW
-	fillRect(pc.img, pc.clip, x, pc.oy, v.scrollW, v.Height(), bg)
+	fillRect(pc.img, pc.clip, x, pc.oy, v.scrollW, v.pixelHeight(), bg)
 	ty, th, _, maxPos := v.vScrollGeometry()
 	if maxPos > 0 {
 		c := thumb
 		if v.mouse.overBar == 1 || v.mouse.dragBar == 1 {
 			c = thumbHover
 		}
-		fillRect(pc.img, pc.clip, x+2, pc.oy+ty, v.scrollW-4, th, c)
+		fillRect(pc.img, pc.clip, x+v.px(2), pc.oy+ty, v.scrollW-v.px(4), th, c)
 	}
 	// Bookmarks and the caret on the vertical bar
 	total := max(1, v.doc.LineCount())
 	for _, l := range v.doc.Bookmarks.lines {
 		my := pc.oy + l*v.textH/total
-		fillRect(pc.img, pc.clip, x, my, v.scrollW, 2, sc.Bookmark)
+		fillRect(pc.img, pc.clip, x, my, v.scrollW, v.px(2), sc.Bookmark)
 	}
 	cy := pc.oy + pc.mainLine*v.textH/total
-	fillRect(pc.img, pc.clip, x, cy, v.scrollW, 2, sc.Caret)
+	fillRect(pc.img, pc.clip, x, cy, v.scrollW, v.px(2), sc.Caret)
 	// Horizontal
 	if v.showHBar {
-		y := pc.oy + v.Height() - v.scrollW
+		y := pc.oy + v.pixelHeight() - v.scrollW
 		fillRect(pc.img, pc.clip, pc.ox+v.gutterW, y, W-v.gutterW, v.scrollW, bg)
 		tx, tw, content := v.hScrollGeometry()
 		if content > v.textW {
@@ -669,7 +674,7 @@ func (v *View) paintScrollBars(pc *paintCtx) {
 			if v.mouse.overBar == 2 || v.mouse.dragBar == 2 {
 				c = thumbHover
 			}
-			fillRect(pc.img, pc.clip, pc.ox+v.gutterW+tx, y+2, tw, v.scrollW-4, c)
+			fillRect(pc.img, pc.clip, pc.ox+v.gutterW+tx, y+v.px(2), tw, v.scrollW-v.px(4), c)
 		}
 	}
 }

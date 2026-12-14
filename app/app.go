@@ -43,8 +43,15 @@ func OpenSiteURL(pageURL string, campaign string) error {
 	return OpenURL(pageURL + "?" + q.Encode())
 }
 
+// NoExternal stops OpenURL, OpenInFileManager and RunCommand from starting
+// programs: for the tests
+var NoExternal bool
+
 // OpenURL opens the url in the default browser
 func OpenURL(url string) error {
+	if NoExternal {
+		return nil
+	}
 	var cmd *exec.Cmd
 	switch runtime.GOOS {
 	case "windows":
@@ -59,6 +66,9 @@ func OpenURL(url string) error {
 
 // OpenInFileManager shows the file in the file manager of the system
 func OpenInFileManager(path string) error {
+	if NoExternal {
+		return nil
+	}
 	var cmd *exec.Cmd
 	switch runtime.GOOS {
 	case "windows":
@@ -73,6 +83,9 @@ func OpenInFileManager(path string) error {
 
 // RunCommand starts a command line in the shell of the system, without waiting for it
 func RunCommand(cmdline string) error {
+	if NoExternal {
+		return nil
+	}
 	var cmd *exec.Cmd
 	if runtime.GOOS == "windows" {
 		cmd = exec.Command("cmd", "/C", "start", "", cmdline)
